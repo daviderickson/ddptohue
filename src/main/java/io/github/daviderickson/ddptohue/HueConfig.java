@@ -1,0 +1,91 @@
+package io.github.daviderickson.ddptohue;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+
+/**
+ * Configuration loaded from a .properties file.
+ *
+ * Required keys:
+ *   bridge.ip          — LAN IP of the Hue bridge
+ *   bridge.username    — Hue application key (the "username" from API registration)
+ *   bridge.clientkey   — Client key hex string (returned alongside username on creation)
+ *   entertainment.group.id — Entertainment group ID (numeric, from CLIP v1 /groups)
+ *
+ * Channel mapping (at least one required):
+ *   channel.<N>=<ddpPixelIndex>
+ *   e.g. channel.0=0  maps Hue channel 0 to DDP pixel 0 (bytes 0-2 in the stream)
+ *        channel.1=3  maps Hue channel 1 to DDP pixel 3 (bytes 9-11)
+ */
+public class HueConfig {
+
+    public record ChannelMapping(int hueChannel, int ddpPixelIndex) {}
+
+    private final String bridgeIp;
+    private final String username;
+    private final byte[] clientKey;
+    private final String entertainmentGroupId;
+    private final List<ChannelMapping> channelMappings;
+
+    private HueConfig(String bridgeIp, String username, byte[] clientKey,
+                      String entertainmentGroupId, List<ChannelMapping> channelMappings) {
+        this.bridgeIp             = bridgeIp;
+        this.username             = username;
+        this.clientKey            = clientKey;
+        this.entertainmentGroupId = entertainmentGroupId;
+        this.channelMappings      = channelMappings;
+    }
+
+    public static HueConfig load(String path) throws IOException {
+        Properties p = new Properties();
+        try (FileInputStream fis = new FileInputStream(path)) {
+            p.load(fis);
+        }
+
+        String bridgeIp   = require(p, "bridge.ip");
+        String username   = require(p, "bridge.username");
+        String clientKeyHex = require(p, "bridge.clientkey");
+        String groupId    = require(p, "entertainment.group.id");
+
+        byte[] clientKey = hexToBytes(clientKeyHex);
+
+        List<ChannelMapping> mappings = new ArrayList<>();
+        for (String key : p.stringPropertyNames()) {
+            if (key.startsWith("channel.")) {
+                int hueChannel = Integer.parseInt(key.substring("channel.".length()));
+                int ddpPixel   = Integer.parseInt(p.getProperty(key).trim());
+                mappings.add(new ChannelMapping(hueChannel, ddpPixel));
+            }
+        }
+        if (mappings.isEmpty()) {
+            throw new IllegalArgumentException("No channel mappings defined in config (channel.<N>=<ddpPixelIndex>)");
+        }
+
+        return new HueConfig(bridgeIp, username, clientKey, groupId, mappings);
+    }
+
+    private static String require(Properties p, String key) {
+        String v = p.getProperty(key);
+        if (v == null || v.isBlank()) throw new IllegalArgumentException("Missing required config key: " + key);
+        return v.trim();
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        hex = hex.trim().replaceAll("\\s", "");
+        if (hex.length() % 2 != 0) throw new IllegalArgumentException("Invalid hex string for clientkey");
+        byte[] result = new byte[hex.length() / 2];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return result;
+    }
+
+    public String getBridgeIp()             { return bridgeIp; }
+    public String getUsername()             { return username; }
+    public byte[] getClientKey()            { return clientKey; }
+    public String getEntertainmentGroupId() { return entertainmentGroupId; }
+    public List<ChannelMapping> getChannelMappings() { return channelMappings; }
+}

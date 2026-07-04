@@ -1,9 +1,17 @@
 <configuration>
+    <!-- Map JUL to Logback to prevent dropped messages -->
+    <contextListener class="ch.qos.logback.classic.jul.LevelChangePropagator">
+        <resetJUL>true</resetJUL>
+    </contextListener>
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} -%kvp- %msg%n</pattern>
         </encoder>
     </appender>
+    <logger name="org.bouncycastle" level="TRACE"/>
+    <logger name="org.bouncycastle.jsse.provider" level="TRACE"/>
+    <logger name="javax.net.ssl" level="DEBUG"/>
+    <logger name="io.github.daviderickson.ddptohue.LoggingUDPTransport" level="DEBUG"/>
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>
     </root>

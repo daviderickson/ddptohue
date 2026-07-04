@@ -2,9 +2,12 @@ package io.github.daviderickson.ddptohue;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.bridge.SLF4JBridgeHandler;
 
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.SocketTimeoutException;
 
 /**
  * DDPToHue — bridges DDP (Distributed Display Protocol) UDP packets to the
@@ -35,10 +38,17 @@ public class DDPToHue {
 
     private static final Logger log = LoggerFactory.getLogger(DDPToHue.class);
 
-    private static final int DDP_PORT    = 4048;
+    private static final int DDP_PORT = 4048;
     private static final int MAX_UDP_LEN = 65535;
+    private static final int IDLE_TIMEOUT_MS = 10_000;
+    private static final int POLL_MS = 1_000;
+    private static final long INITIAL_RETRY_MS = 2_000;
+    private static final long MAX_RETRY_MS = 30_000;
 
     public static void main(String[] args) throws Exception {
+        SLF4JBridgeHandler.removeHandlersForRootLogger();
+        SLF4JBridgeHandler.install();
+
         if (args.length > 0 && "init".equalsIgnoreCase(args[0])) {
             if (args.length < 3) {
                 System.err.println("Usage: ddptohue init <bridge-ip> <username> [properties-file]");
@@ -61,20 +71,36 @@ public class DDPToHue {
             hue.close();
         }));
 
-        hue.enableStreaming();
-        hue.connect();
-
         log.info("Listening for DDP packets on UDP port {}...", DDP_PORT);
 
         byte[] buf = new byte[MAX_UDP_LEN];
         DatagramPacket udpPacket = new DatagramPacket(buf, buf.length);
+        long lastPacketTime = 0;
 
         try (DatagramSocket ddpSocket = new DatagramSocket(DDP_PORT)) {
+            ddpSocket.setSoTimeout(POLL_MS);
+
             while (!Thread.currentThread().isInterrupted()) {
-                ddpSocket.receive(udpPacket);
+                try {
+                    ddpSocket.receive(udpPacket);
+                } catch (SocketTimeoutException e) {
+                    if (hue.isConnected() && System.currentTimeMillis() - lastPacketTime > IDLE_TIMEOUT_MS) {
+                        log.info("No DDP packets for {}s, disconnecting from Hue", IDLE_TIMEOUT_MS / 1000);
+                        hue.close();
+                    }
+                    continue;
+                }
 
                 DDPPacket ddp = DDPPacket.parse(udpPacket.getData(), udpPacket.getLength());
                 if (ddp == null) continue;
+
+                if (!hue.isConnected()) {
+                    log.info("DDP sender: {}:{}", udpPacket.getAddress().getHostAddress(), udpPacket.getPort());
+                    connectWithRetry(hue);
+                    if (!hue.isConnected()) continue;
+                }
+
+                lastPacketTime = System.currentTimeMillis();
 
                 if (log.isDebugEnabled()) {
                     byte[] data = ddp.getData();
@@ -89,7 +115,34 @@ public class DDPToHue {
                     log.debug(sb.toString());
                 }
 
-                hue.sendLightData(ddp, config.getChannelMappings());
+                try {
+                    hue.sendLightData(ddp, config.getChannelMappings());
+                } catch (IOException e) {
+                    log.warn("Send failed, will reconnect on next packet: {}", e.getMessage());
+                }
+            }
+        }
+    }
+
+    private static void connectWithRetry(HueEntertainmentClient hue) {
+        log.info("Connecting to Hue Entertainment API");
+        long retryDelay = INITIAL_RETRY_MS;
+        int attempt = 0;
+        while (!Thread.currentThread().isInterrupted()) {
+            attempt++;
+            try {
+                hue.enableStreaming();
+                hue.connect();
+                return;
+            } catch (Exception e) {
+                log.warn("Connection attempt {} failed: {}, retrying in {}ms", attempt, e.getMessage(), retryDelay);
+                try {
+                    Thread.sleep(retryDelay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
             }
         }
     }

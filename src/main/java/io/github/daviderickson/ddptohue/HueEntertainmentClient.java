@@ -1,13 +1,12 @@
 package io.github.daviderickson.ddptohue;
 
-import org.bouncycastle.tls.*;
-import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.*;
 import java.io.*;
-import java.net.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -73,8 +72,7 @@ public class HueEntertainmentClient implements AutoCloseable {
 
     private final HueConfig config;
     private final byte[] configUuidBytes;
-    private DatagramSocket socket;
-    private DTLSTransport dtlsTransport;
+    private DtlsPskTransport dtlsTransport;
     private byte sequenceNumber = 0;
 
     public HueEntertainmentClient(HueConfig config) {
@@ -112,18 +110,23 @@ public class HueEntertainmentClient implements AutoCloseable {
 
     /** Establishes the DTLS/PSK connection to the bridge on port 2100. */
     public void connect() throws IOException {
-        socket = new DatagramSocket();
-        socket.connect(InetAddress.getByName(config.getBridgeIp()), HUE_STREAM_PORT);
+        dtlsTransport = createTransport();
+        try {
+            dtlsTransport.connect(config.getBridgeIp(), HUE_STREAM_PORT,
+                    config.getUsername().getBytes(), config.getClientKey());
+        } catch (IOException e) {
+            dtlsTransport = null;
+            throw e;
+        }
+        log.info("DTLS connection established to {}:{} via {}", config.getBridgeIp(), HUE_STREAM_PORT,
+                config.getDtlsImplementation());
+    }
 
-        TlsPSKIdentity pskIdentity = new BasicTlsPSKIdentity(
-                config.getUsername().getBytes(),
-                config.getClientKey());
-
-        HueDTLSClient dtlsClient = new HueDTLSClient(pskIdentity);
-        DTLSClientProtocol protocol = new DTLSClientProtocol();
-        UDPTransport transport = new UDPTransport(socket, 1400);
-        dtlsTransport = protocol.connect(dtlsClient, transport);
-        log.info("DTLS connection established to {}:{}", config.getBridgeIp(), HUE_STREAM_PORT);
+    private DtlsPskTransport createTransport() {
+        return switch (config.getDtlsImplementation()) {
+            case BOUNCYCASTLE -> new BouncyCastleDtlsPskTransport();
+            case SCANDIUM     -> new ScandiumDtlsPskTransport();
+        };
     }
 
     /**
@@ -176,7 +179,29 @@ public class HueEntertainmentClient implements AutoCloseable {
             pos += BYTES_PER_CHANNEL;
         }
 
-        dtlsTransport.send(packet, 0, packet.length);
+        try {
+            dtlsTransport.send(packet, 0, packetLen);
+        } catch (IOException e) {
+            log.warn("DTLS send failed, disconnecting: {}", e.getMessage());
+            disconnect();
+            throw e;
+        }
+    }
+
+    public boolean isConnected() {
+        return dtlsTransport != null && dtlsTransport.isConnected();
+    }
+
+    // Drops the DTLS connection without sending close_notify and without touching the bridge's
+    // streaming state. This avoids confusing the bridge's session tracking on reconnect — a
+    // graceful DTLS close followed immediately by a new handshake for the same PSK identity
+    // causes the bridge to return bad_record_mac on the new session.
+    public void disconnect() {
+        if (dtlsTransport != null) {
+            dtlsTransport.disconnect();
+            dtlsTransport = null;
+        }
+        log.info("Disconnected from Hue Entertainment API");
     }
 
     @Override
@@ -184,9 +209,7 @@ public class HueEntertainmentClient implements AutoCloseable {
         try { disableStreaming(); } catch (Exception ignored) {}
         if (dtlsTransport != null) {
             try { dtlsTransport.close(); } catch (IOException ignored) {}
-        }
-        if (socket != null && !socket.isClosed()) {
-            socket.close();
+            dtlsTransport = null;
         }
     }
 
@@ -212,47 +235,4 @@ public class HueEntertainmentClient implements AutoCloseable {
         return conn;
     }
 
-    // --- Bouncy Castle DTLS/PSK inner classes ---
-
-    private static class HueDTLSClient extends PSKTlsClient {
-
-        HueDTLSClient(TlsPSKIdentity pskIdentity) {
-            super(new BcTlsCrypto(new SecureRandom()), pskIdentity);
-        }
-
-        @Override
-        public int[] getSupportedCipherSuites() {
-            return new int[]{ CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256 };
-        }
-
-        @Override
-        public TlsAuthentication getAuthentication() {
-            return new TlsAuthentication() {
-                @Override
-                public TlsCredentials getClientCredentials(CertificateRequest req) { return null; }
-                @Override
-                public void notifyServerCertificate(TlsServerCertificate cert)     {}
-            };
-        }
-
-        @Override
-        public ProtocolVersion[] getSupportedVersions() {
-            return ProtocolVersion.DTLSv12.downTo(ProtocolVersion.DTLSv12);
-        }
-    }
-
-    private static class BasicTlsPSKIdentity implements TlsPSKIdentity {
-        private final byte[] identity;
-        private final byte[] psk;
-
-        BasicTlsPSKIdentity(byte[] identity, byte[] psk) {
-            this.identity = identity;
-            this.psk      = psk;
-        }
-
-        @Override public void skipIdentityHint()               {}
-        @Override public byte[] getPSKIdentity()               { return identity; }
-        @Override public void notifyIdentityHint(byte[] hint)  {}
-        @Override public byte[] getPSK()                       { return psk; }
-    }
 }

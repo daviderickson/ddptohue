@@ -23,8 +23,21 @@
         </dependency>
         <dependency>
             <groupId>org.bouncycastle</groupId>
-            <artifactId>bctls-jdk18on</artifactId>
+            <artifactId>bctls-debug-jdk18on</artifactId>
             <version>1.78.1</version>
+        </dependency>
+        <!-- DTLS/PSK via Scandium (pure-Java DTLS, uses JCA/JCE for crypto) -->
+        <dependency>
+            <groupId>org.eclipse.californium</groupId>
+            <artifactId>scandium</artifactId>
+            <version>3.11.0</version>
+        </dependency>
+        <!-- Optional: Conscrypt registers BoringSSL-backed JCA ciphers for Scandium.
+             Remove this dependency to fall back to SunJCE (also correct). -->
+        <dependency>
+            <groupId>org.conscrypt</groupId>
+            <artifactId>conscrypt-openjdk-uber</artifactId>
+            <version>2.5.2</version>
         </dependency>
         <!-- JSON parsing for Hue REST API responses -->
         <dependency>
@@ -36,6 +49,11 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
+            <version>2.0.16</version>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>jul-to-slf4j</artifactId>
             <version>2.0.16</version>
         </dependency>
         <dependency>

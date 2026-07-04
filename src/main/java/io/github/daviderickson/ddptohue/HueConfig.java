@@ -15,12 +15,17 @@ import java.util.Properties;
  *   bridge.clientkey   — Client key hex string (returned alongside username on creation)
  *   entertainment.group.id — Entertainment group ID (numeric, from CLIP v1 /groups)
  *
+ * Optional keys:
+ *   dtls.implementation — "java" (default) or "bouncycastle"
+ *
  * Channel mapping (at least one required):
  *   channel.<N>=<ddpPixelIndex>
  *   e.g. channel.0=0  maps Hue channel 0 to DDP pixel 0 (bytes 0-2 in the stream)
  *        channel.1=3  maps Hue channel 1 to DDP pixel 3 (bytes 9-11)
  */
 public class HueConfig {
+
+    public enum DtlsImplementation { SCANDIUM, BOUNCYCASTLE }
 
     public record ChannelMapping(int hueChannel, int ddpPixelIndex) {}
 
@@ -29,14 +34,17 @@ public class HueConfig {
     private final byte[] clientKey;
     private final String entertainmentGroupId;
     private final List<ChannelMapping> channelMappings;
+    private final DtlsImplementation dtlsImplementation;
 
     private HueConfig(String bridgeIp, String username, byte[] clientKey,
-                      String entertainmentGroupId, List<ChannelMapping> channelMappings) {
+                      String entertainmentGroupId, List<ChannelMapping> channelMappings,
+                      DtlsImplementation dtlsImplementation) {
         this.bridgeIp             = bridgeIp;
         this.username             = username;
         this.clientKey            = clientKey;
         this.entertainmentGroupId = entertainmentGroupId;
         this.channelMappings      = channelMappings;
+        this.dtlsImplementation   = dtlsImplementation;
     }
 
     public static HueConfig load(String path) throws IOException {
@@ -45,12 +53,20 @@ public class HueConfig {
             p.load(fis);
         }
 
-        String bridgeIp   = require(p, "bridge.ip");
-        String username   = require(p, "bridge.username");
+        String bridgeIp     = require(p, "bridge.ip");
+        String username     = require(p, "bridge.username");
         String clientKeyHex = require(p, "bridge.clientkey");
-        String groupId    = require(p, "entertainment.group.id");
+        String groupId      = require(p, "entertainment.group.id");
 
         byte[] clientKey = hexToBytes(clientKeyHex);
+
+        String dtlsImpl = p.getProperty("dtls.implementation", "scandium").trim().toLowerCase();
+        DtlsImplementation dtlsImplementation = switch (dtlsImpl) {
+            case "bouncycastle", "bc" -> DtlsImplementation.BOUNCYCASTLE;
+            case "scandium"           -> DtlsImplementation.SCANDIUM;
+            default -> throw new IllegalArgumentException(
+                    "Unknown dtls.implementation value: '" + dtlsImpl + "' (expected 'scandium' or 'bouncycastle')");
+        };
 
         List<ChannelMapping> mappings = new ArrayList<>();
         for (String key : p.stringPropertyNames()) {
@@ -64,7 +80,7 @@ public class HueConfig {
             throw new IllegalArgumentException("No channel mappings defined in config (channel.<N>=<ddpPixelIndex>)");
         }
 
-        return new HueConfig(bridgeIp, username, clientKey, groupId, mappings);
+        return new HueConfig(bridgeIp, username, clientKey, groupId, mappings, dtlsImplementation);
     }
 
     private static String require(Properties p, String key) {
@@ -88,4 +104,5 @@ public class HueConfig {
     public byte[] getClientKey()            { return clientKey; }
     public String getEntertainmentGroupId() { return entertainmentGroupId; }
     public List<ChannelMapping> getChannelMappings() { return channelMappings; }
+    public DtlsImplementation getDtlsImplementation() { return dtlsImplementation; }
 }

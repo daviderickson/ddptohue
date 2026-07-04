@@ -2,6 +2,8 @@ package io.github.daviderickson.ddptohue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.*;
 import java.io.*;
@@ -29,6 +31,8 @@ import java.util.*;
  *   GET  /clip/v2/resource/entertainment_configuration — entertainment areas
  */
 public class HueInitMode {
+
+    private static final Logger log = LoggerFactory.getLogger(HueInitMode.class);
 
     // HttpsURLConnection lets us set a HostnameVerifier directly, which reliably
     // bypasses SAN/hostname checking for the Hue bridge's self-signed cert.
@@ -65,7 +69,7 @@ public class HueInitMode {
     }
 
     public void run() throws Exception {
-        System.out.println("Press the link button on your Hue bridge, then press Enter...");
+        log.info("Press the link button on your Hue bridge, then press Enter...");
         //noinspection ResultOfMethodCallIgnored
         System.in.read();
 
@@ -74,17 +78,17 @@ public class HueInitMode {
         JsonNode regRoot = mapper.readTree(post("https://" + bridgeIp + "/api", regBody));
 
         if (regRoot.get(0).has("error")) {
-            System.err.println("Bridge error: " + regRoot.get(0).get("error").get("description").asText());
-            System.err.println("Make sure you pressed the link button within the last 30 seconds.");
+            log.error("Bridge error: {}", regRoot.get(0).get("error").get("description").asText());
+            log.error("Make sure you pressed the link button within the last 30 seconds.");
             return;
         }
 
         JsonNode success = regRoot.get(0).get("success");
         String username  = success.get("username").asText();
         String clientkey = success.get("clientkey").asText();
-        System.out.println("Registered successfully.");
-        System.out.println("  Username  : " + username);
-        System.out.println("  Client key: " + clientkey);
+        log.info("Registered successfully.");
+        log.info("  Username  : {}", username);
+        log.info("  Client key: {}", clientkey);
 
         // --- Build map: entertainment service rid → light name (CLIP v2) ---
         // Entertainment channel members reference an "entertainment" service by rid.
@@ -124,14 +128,14 @@ public class HueInitMode {
 
         // --- Print results ---
         if (entGroups.isEmpty()) {
-            System.out.println("\nNo Entertainment configurations found.");
-            System.out.println("Create one in the Philips Hue app under Settings → Entertainment areas.");
+            log.warn("No Entertainment configurations found.");
+            log.warn("Create one in the Philips Hue app under Settings -> Entertainment areas.");
         } else {
-            System.out.println("\nEntertainment configurations:");
+            log.info("Entertainment configurations:");
             for (EntertainmentGroup eg : entGroups.values()) {
-                System.out.println("  \"" + eg.name + "\"  id: " + eg.id);
+                log.info("  \"{}\"  id: {}", eg.name, eg.id);
                 for (ChannelEntry ch : eg.channels) {
-                    System.out.printf("    Channel %d: %s%n", ch.channelId, ch.lightName);
+                    log.info("    Channel {}: {}", ch.channelId, ch.lightName);
                 }
             }
         }
@@ -186,7 +190,7 @@ public class HueInitMode {
         try (PrintWriter pw = new PrintWriter(new FileWriter(propertiesPath))) {
             pw.print(sb);
         }
-        System.out.println("\nConfiguration written to: " + propertiesPath);
+        log.info("Configuration written to: {}", propertiesPath);
     }
 
     // --- HTTPS helpers ---

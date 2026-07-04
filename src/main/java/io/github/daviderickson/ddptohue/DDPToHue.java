@@ -1,5 +1,8 @@
 package io.github.daviderickson.ddptohue;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 
@@ -30,6 +33,8 @@ import java.net.DatagramSocket;
  */
 public class DDPToHue {
 
+    private static final Logger log = LoggerFactory.getLogger(DDPToHue.class);
+
     private static final int DDP_PORT    = 4048;
     private static final int MAX_UDP_LEN = 65535;
 
@@ -52,14 +57,14 @@ public class DDPToHue {
         HueEntertainmentClient hue = new HueEntertainmentClient(config);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            System.out.println("Shutting down...");
+            log.info("Shutting down...");
             hue.close();
         }));
 
         hue.enableStreaming();
         hue.connect();
 
-        System.out.println("Listening for DDP packets on UDP port " + DDP_PORT + "...");
+        log.info("Listening for DDP packets on UDP port {}...", DDP_PORT);
 
         byte[] buf = new byte[MAX_UDP_LEN];
         DatagramPacket udpPacket = new DatagramPacket(buf, buf.length);
@@ -71,16 +76,18 @@ public class DDPToHue {
                 DDPPacket ddp = DDPPacket.parse(udpPacket.getData(), udpPacket.getLength());
                 if (ddp == null) continue;
 
-                byte[] data = ddp.getData();
-                int channels = data.length / 3;
-                StringBuilder sb = new StringBuilder();
-                sb.append("DDP packet received: ").append(channels).append(" channel").append(channels == 1 ? "" : "s");
-                int pixels = Math.min(6, channels);
-                for (int i = 0; i < pixels; i++) {
-                    sb.append(String.format(" [%d: %d,%d,%d]", i,
-                            data[i * 3] & 0xFF, data[i * 3 + 1] & 0xFF, data[i * 3 + 2] & 0xFF));
+                if (log.isDebugEnabled()) {
+                    byte[] data = ddp.getData();
+                    int channels = data.length / 3;
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("DDP packet received: ").append(channels).append(" channel").append(channels == 1 ? "" : "s");
+                    int pixels = Math.min(6, channels);
+                    for (int i = 0; i < pixels; i++) {
+                        sb.append(String.format(" [%d: %d,%d,%d]", i,
+                                data[i * 3] & 0xFF, data[i * 3 + 1] & 0xFF, data[i * 3 + 2] & 0xFF));
+                    }
+                    log.debug(sb.toString());
                 }
-                System.out.println(sb);
 
                 hue.sendLightData(ddp, config.getChannelMappings());
             }

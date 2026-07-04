@@ -2,6 +2,8 @@ package io.github.daviderickson.ddptohue;
 
 import org.bouncycastle.tls.*;
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.*;
 import java.io.*;
@@ -36,6 +38,8 @@ import java.util.List;
  *     [5-6] B
  */
 public class HueEntertainmentClient implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(HueEntertainmentClient.class);
 
     private static final int HUE_STREAM_PORT   = 2100;
     private static final byte[] STREAM_HEADER  = "HueStream".getBytes();
@@ -103,7 +107,7 @@ public class HueEntertainmentClient implements AutoCloseable {
                 throw new IOException("Failed to enable Hue streaming: HTTP " + status + " — " + body);
             }
         }
-        System.out.println("Hue streaming enabled on entertainment configuration " + config.getEntertainmentGroupId());
+        log.info("Hue streaming enabled on entertainment configuration {}", config.getEntertainmentGroupId());
     }
 
     /** Establishes the DTLS/PSK connection to the bridge on port 2100. */
@@ -119,7 +123,7 @@ public class HueEntertainmentClient implements AutoCloseable {
         DTLSClientProtocol protocol = new DTLSClientProtocol();
         UDPTransport transport = new UDPTransport(socket, 1400);
         dtlsTransport = protocol.connect(dtlsClient, transport);
-        System.out.println("DTLS connection established to " + config.getBridgeIp() + ":" + HUE_STREAM_PORT);
+        log.info("DTLS connection established to {}:{}", config.getBridgeIp(), HUE_STREAM_PORT);
     }
 
     /**

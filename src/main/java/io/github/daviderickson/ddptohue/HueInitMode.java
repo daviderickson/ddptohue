@@ -5,16 +5,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.*;
 import java.io.*;
-import java.net.URI;
-import java.net.http.*;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.*;
 
 /**
  * Registers a new credential with the Hue bridge, then discovers and prints
- * all Entertainment groups with their channel/light assignments, and writes
- * (or overwrites) the properties file.
+ * all Entertainment configurations with their channel/light assignments via the
+ * CLIP v2 API, and writes (or overwrites) the properties file.
  *
  * Usage: ddptohue init <bridge-ip> <username> [properties-file]
  *
@@ -22,20 +22,46 @@ import java.util.*;
  * The bridge responds with the actual app key ("username") and "clientkey"
  * that are needed for DTLS streaming.  Press the link button on the bridge
  * before running this command.
+ *
+ * CLIP v2 endpoints used:
+ *   POST /api                                         — registration (unchanged from v1)
+ *   GET  /clip/v2/resource/device                     — device names (light names)
+ *   GET  /clip/v2/resource/entertainment_configuration — entertainment areas
  */
 public class HueInitMode {
+
+    // HttpsURLConnection lets us set a HostnameVerifier directly, which reliably
+    // bypasses SAN/hostname checking for the Hue bridge's self-signed cert.
+    @SuppressWarnings("java:S4830")
+    private static final SSLSocketFactory TRUST_ALL_FACTORY;
+    private static final HostnameVerifier TRUST_ALL_VERIFIER = (host, session) -> true;
+
+    static {
+        try {
+            TrustManager[] trustAll = new TrustManager[]{
+                new X509TrustManager() {
+                    public X509Certificate[] getAcceptedIssuers()                 { return new X509Certificate[0]; }
+                    public void checkClientTrusted(X509Certificate[] c, String a) {}
+                    public void checkServerTrusted(X509Certificate[] c, String a) {}
+                }
+            };
+            SSLContext sc = SSLContext.getInstance("TLS");
+            sc.init(null, trustAll, new SecureRandom());
+            TRUST_ALL_FACTORY = sc.getSocketFactory();
+        } catch (Exception e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private final String bridgeIp;
     private final String deviceType;
     private final String propertiesPath;
-    private final HttpClient http;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HueInitMode(String bridgeIp, String deviceType, String propertiesPath) throws Exception {
+    public HueInitMode(String bridgeIp, String deviceType, String propertiesPath) {
         this.bridgeIp       = bridgeIp;
         this.deviceType     = deviceType;
         this.propertiesPath = propertiesPath;
-        this.http           = HttpClient.newBuilder().sslContext(trustAllSslContext()).build();
     }
 
     public void run() throws Exception {
@@ -43,7 +69,7 @@ public class HueInitMode {
         //noinspection ResultOfMethodCallIgnored
         System.in.read();
 
-        // --- Register with the bridge ---
+        // --- Register with the bridge (same endpoint as v1) ---
         String regBody = "{\"devicetype\":\"" + deviceType + "\",\"generateclientkey\":true}";
         JsonNode regRoot = mapper.readTree(post("https://" + bridgeIp + "/api", regBody));
 
@@ -53,51 +79,59 @@ public class HueInitMode {
             return;
         }
 
-        JsonNode success   = regRoot.get(0).get("success");
-        String username    = success.get("username").asText();
-        String clientkey   = success.get("clientkey").asText();
+        JsonNode success = regRoot.get(0).get("success");
+        String username  = success.get("username").asText();
+        String clientkey = success.get("clientkey").asText();
         System.out.println("Registered successfully.");
         System.out.println("  Username  : " + username);
         System.out.println("  Client key: " + clientkey);
 
-        // --- Query lights ---
-        JsonNode lights = mapper.readTree(get("https://" + bridgeIp + "/api/" + username + "/lights"));
-
-        // --- Query groups, filter Entertainment ---
-        JsonNode groups = mapper.readTree(get("https://" + bridgeIp + "/api/" + username + "/groups"));
-
-        // Ordered map so we print groups in numeric order
-        Map<String, EntertainmentGroup> entGroups = new LinkedHashMap<>();
-        List<String> sortedGroupIds = new ArrayList<>();
-        groups.fields().forEachRemaining(e -> sortedGroupIds.add(e.getKey()));
-        sortedGroupIds.sort(Comparator.comparingInt(Integer::parseInt));
-
-        for (String groupId : sortedGroupIds) {
-            JsonNode g = groups.get(groupId);
-            if (!"Entertainment".equals(g.path("type").asText())) continue;
-
-            String groupName = g.path("name").asText("Group " + groupId);
-            List<ChannelEntry> channels = new ArrayList<>();
-            JsonNode groupLights = g.path("lights");
-            for (int i = 0; i < groupLights.size(); i++) {
-                String lightId   = groupLights.get(i).asText();
-                String lightName = lights.path(lightId).path("name").asText("Light " + lightId);
-                channels.add(new ChannelEntry(i, lightId, lightName));
+        // --- Build map: entertainment service rid → light name (CLIP v2) ---
+        // Entertainment channel members reference an "entertainment" service by rid.
+        // That service is listed under the device resource (not the light resource),
+        // and the device carries the user-visible name.
+        JsonNode devicesRoot = mapper.readTree(get("https://" + bridgeIp + "/clip/v2/resource/device", username));
+        Map<String, String> ridToLightName = new HashMap<>();
+        for (JsonNode device : devicesRoot.path("data")) {
+            String name = device.path("metadata").path("name").asText("Unknown device");
+            for (JsonNode svc : device.path("services")) {
+                if ("entertainment".equals(svc.path("rtype").asText())) {
+                    ridToLightName.put(svc.path("rid").asText(), name);
+                }
             }
-            entGroups.put(groupId, new EntertainmentGroup(groupId, groupName, channels));
+        }
+
+        // --- Query entertainment configurations (CLIP v2) ---
+        JsonNode entRoot = mapper.readTree(
+                get("https://" + bridgeIp + "/clip/v2/resource/entertainment_configuration", username));
+
+        Map<String, EntertainmentGroup> entGroups = new LinkedHashMap<>();
+        for (JsonNode cfg : entRoot.path("data")) {
+            String id   = cfg.path("id").asText();
+            String name = cfg.path("metadata").path("name").asText("Group " + id);
+
+            List<ChannelEntry> channels = new ArrayList<>();
+            for (JsonNode ch : cfg.path("channels")) {
+                int channelId = ch.path("channel_id").asInt();
+                // A channel can have multiple members (e.g. gradient strips); use the first.
+                String rid       = ch.path("members").path(0).path("service").path("rid").asText();
+                String lightName = ridToLightName.getOrDefault(rid, "Light " + rid);
+                channels.add(new ChannelEntry(channelId, lightName));
+            }
+            channels.sort(Comparator.comparingInt(c -> c.channelId));
+            entGroups.put(id, new EntertainmentGroup(id, name, channels));
         }
 
         // --- Print results ---
         if (entGroups.isEmpty()) {
-            System.out.println("\nNo Entertainment groups found.");
+            System.out.println("\nNo Entertainment configurations found.");
             System.out.println("Create one in the Philips Hue app under Settings → Entertainment areas.");
         } else {
-            System.out.println("\nEntertainment groups:");
+            System.out.println("\nEntertainment configurations:");
             for (EntertainmentGroup eg : entGroups.values()) {
-                System.out.println("  Group " + eg.id + ": \"" + eg.name + "\"");
+                System.out.println("  \"" + eg.name + "\"  id: " + eg.id);
                 for (ChannelEntry ch : eg.channels) {
-                    System.out.printf("    Channel %d: %s (light id: %s)%n",
-                            ch.channel, ch.lightName, ch.lightId);
+                    System.out.printf("    Channel %d: %s%n", ch.channelId, ch.lightName);
                 }
             }
         }
@@ -114,12 +148,11 @@ public class HueInitMode {
         sb.append("bridge.clientkey=").append(clientkey).append("\n");
 
         if (entGroups.size() == 1) {
-            String onlyId = entGroups.keySet().iterator().next();
-            sb.append("entertainment.group.id=").append(onlyId).append("\n");
+            sb.append("entertainment.group.id=").append(entGroups.keySet().iterator().next()).append("\n");
         } else if (entGroups.isEmpty()) {
             sb.append("entertainment.group.id=\n");
         } else {
-            sb.append("\n# Multiple entertainment groups found — uncomment the one to use:\n");
+            sb.append("\n# Multiple entertainment configurations found — uncomment the one to use:\n");
             for (EntertainmentGroup eg : entGroups.values()) {
                 sb.append("# entertainment.group.id=").append(eg.id)
                   .append("  # ").append(eg.name).append("\n");
@@ -127,27 +160,26 @@ public class HueInitMode {
             sb.append("entertainment.group.id=\n");
         }
 
-        sb.append("\n# Channel mappings: channel.<hue-channel>=<ddp-pixel-index>\n");
+        sb.append("\n# Channel mappings: channel.<hue-channel-id>=<ddp-pixel-index>\n");
         sb.append("# DDP pixel 0 = bytes 0-2 (R,G,B), pixel 1 = bytes 3-5, etc.\n");
 
         if (!entGroups.isEmpty()) {
             sb.append("#\n");
             for (EntertainmentGroup eg : entGroups.values()) {
-                sb.append("# Group ").append(eg.id).append(": \"").append(eg.name).append("\"\n");
+                sb.append("# \"").append(eg.name).append("\"  id: ").append(eg.id).append("\n");
                 for (ChannelEntry ch : eg.channels) {
-                    sb.append("#   channel.").append(ch.channel).append("=").append(ch.channel)
+                    sb.append("#   channel.").append(ch.channelId).append("=").append(ch.channelId)
                       .append("  # ").append(ch.lightName).append("\n");
                 }
             }
         }
 
-        // If exactly one group, emit ready-to-use default mappings (identity: channel N → pixel N)
         if (entGroups.size() == 1) {
             EntertainmentGroup eg = entGroups.values().iterator().next();
             sb.append("\n# Default mappings for \"").append(eg.name)
               .append("\" (edit the pixel indices to match your DDP source):\n");
             for (ChannelEntry ch : eg.channels) {
-                sb.append("channel.").append(ch.channel).append("=").append(ch.channel).append("\n");
+                sb.append("channel.").append(ch.channelId).append("=").append(ch.channelId).append("\n");
             }
         }
 
@@ -157,39 +189,42 @@ public class HueInitMode {
         System.out.println("\nConfiguration written to: " + propertiesPath);
     }
 
-    // --- HTTP helpers ---
+    // --- HTTPS helpers ---
 
-    private String get(String url) throws Exception {
-        HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url)).GET().build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString()).body();
+    private static String get(String url, String appKey) throws Exception {
+        HttpsURLConnection conn = open(url, appKey);
+        conn.setRequestMethod("GET");
+        try (InputStream is = conn.getInputStream()) {
+            return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
-    private String post(String url, String body) throws Exception {
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString()).body();
+    private static String post(String url, String body) throws Exception {
+        HttpsURLConnection conn = open(url, null);
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.getBytes(StandardCharsets.UTF_8));
+        }
+        try (InputStream is = conn.getInputStream()) {
+            return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
-    @SuppressWarnings("java:S4830")
-    private static SSLContext trustAllSslContext() throws Exception {
-        TrustManager[] trustAll = new TrustManager[]{
-            new X509TrustManager() {
-                public X509Certificate[] getAcceptedIssuers()                 { return new X509Certificate[0]; }
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-            }
-        };
-        SSLContext sc = SSLContext.getInstance("TLS");
-        sc.init(null, trustAll, new SecureRandom());
-        return sc;
+    private static HttpsURLConnection open(String url, String appKey) throws Exception {
+        HttpsURLConnection conn = (HttpsURLConnection) new URL(url).openConnection();
+        conn.setSSLSocketFactory(TRUST_ALL_FACTORY);
+        conn.setHostnameVerifier(TRUST_ALL_VERIFIER);
+        if (appKey != null) {
+            conn.setRequestProperty("hue-application-key", appKey);
+        }
+        return conn;
     }
 
     // --- Value types ---
 
     private record EntertainmentGroup(String id, String name, List<ChannelEntry> channels) {}
 
-    private record ChannelEntry(int channel, String lightId, String lightName) {}
+    private record ChannelEntry(int channelId, String lightName) {}
 }

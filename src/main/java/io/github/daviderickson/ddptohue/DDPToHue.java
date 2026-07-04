@@ -71,6 +71,17 @@ public class DDPToHue {
                 DDPPacket ddp = DDPPacket.parse(udpPacket.getData(), udpPacket.getLength());
                 if (ddp == null) continue;
 
+                byte[] data = ddp.getData();
+                int channels = data.length / 3;
+                StringBuilder sb = new StringBuilder();
+                sb.append("DDP packet received: ").append(channels).append(" channel").append(channels == 1 ? "" : "s");
+                int pixels = Math.min(6, channels);
+                for (int i = 0; i < pixels; i++) {
+                    sb.append(String.format(" [%d: %d,%d,%d]", i,
+                            data[i * 3] & 0xFF, data[i * 3 + 1] & 0xFF, data[i * 3 + 2] & 0xFF));
+                }
+                System.out.println(sb);
+
                 hue.sendLightData(ddp, config.getChannelMappings());
             }
         }

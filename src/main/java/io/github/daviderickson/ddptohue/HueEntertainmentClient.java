@@ -4,9 +4,9 @@ import org.bouncycastle.tls.*;
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
 
 import javax.net.ssl.*;
-import java.io.IOException;
+import java.io.*;
 import java.net.*;
-import java.net.http.*;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.List;
@@ -22,12 +22,13 @@ import java.util.List;
  *
  * Hue Entertainment stream packet format (RGB color space):
  *   [0-8]   "HueStream" ASCII
- *   [9]     0x01  major version
+ *   [9]     0x02  major version (v2 Entertainment API)
  *   [10]    0x00  minor version
  *   [11]    sequence number (0-255 wrapping)
  *   [12-13] 0x00 0x00  reserved
  *   [14]    0x00  color space = RGB
  *   [15]    0x00  reserved
+ *   [16-51] entertainment configuration UUID as ASCII (36 bytes)
  *   then for each channel (7 bytes each):
  *     [0]   channel ID
  *     [1-2] R (16-bit big-endian, 0-65535)
@@ -36,39 +37,73 @@ import java.util.List;
  */
 public class HueEntertainmentClient implements AutoCloseable {
 
-    private static final int HUE_STREAM_PORT = 2100;
-    private static final byte[] STREAM_HEADER = "HueStream".getBytes();
-    private static final int BASE_HEADER_LEN = 16;
+    private static final int HUE_STREAM_PORT   = 2100;
+    private static final byte[] STREAM_HEADER  = "HueStream".getBytes();
+    private static final int FIXED_HEADER_LEN  = 16;
+    private static final int CONFIG_UUID_LEN   = 36; // UUID as ASCII (36 chars)
+    private static final int BASE_HEADER_LEN   = FIXED_HEADER_LEN + CONFIG_UUID_LEN; // 52
     private static final int BYTES_PER_CHANNEL = 7;
 
+    // HttpsURLConnection lets us set a HostnameVerifier directly, which reliably
+    // bypasses SAN/hostname checking for the Hue bridge's self-signed cert.
+    @SuppressWarnings("java:S4830")
+    private static final SSLSocketFactory TRUST_ALL_FACTORY;
+    private static final HostnameVerifier TRUST_ALL_VERIFIER = (host, session) -> true;
+
+    static {
+        try {
+            TrustManager[] trustAll = new TrustManager[]{
+                new X509TrustManager() {
+                    public X509Certificate[] getAcceptedIssuers()                            { return new X509Certificate[0]; }
+                    public void checkClientTrusted(X509Certificate[] c, String a)            {}
+                    public void checkServerTrusted(X509Certificate[] c, String a)            {}
+                }
+            };
+            SSLContext sc = SSLContext.getInstance("TLS");
+            sc.init(null, trustAll, new SecureRandom());
+            TRUST_ALL_FACTORY = sc.getSocketFactory();
+        } catch (Exception e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private final HueConfig config;
+    private final byte[] configUuidBytes;
     private DatagramSocket socket;
     private DTLSTransport dtlsTransport;
     private byte sequenceNumber = 0;
-    private final HttpClient httpClient;
 
-    public HueEntertainmentClient(HueConfig config) throws Exception {
-        this.config = config;
-        this.httpClient = HttpClient.newBuilder()
-                .sslContext(trustAllSslContext())
-                .build();
+    public HueEntertainmentClient(HueConfig config) {
+        this.config          = config;
+        this.configUuidBytes = config.getEntertainmentGroupId()
+                .getBytes(StandardCharsets.US_ASCII);
+        if (configUuidBytes.length != CONFIG_UUID_LEN) {
+            throw new IllegalArgumentException(
+                    "entertainment.group.id must be a 36-character UUID, got: " + config.getEntertainmentGroupId());
+        }
     }
 
-    /** Calls the Hue CLIP v1 API to activate streaming on the entertainment group. */
+    /** Calls the Hue CLIP v2 API to activate streaming on the entertainment configuration. */
     public void enableStreaming() throws Exception {
         String url = "https://" + config.getBridgeIp()
-                + "/api/" + config.getUsername()
-                + "/groups/" + config.getEntertainmentGroupId();
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString("{\"stream\":{\"active\":true}}"))
-                .build();
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() != 200) {
-            throw new IOException("Failed to enable Hue streaming: HTTP " + resp.statusCode() + " — " + resp.body());
+                + "/clip/v2/resource/entertainment_configuration/"
+                + config.getEntertainmentGroupId();
+        HttpsURLConnection conn = openHttps(url);
+        conn.setRequestMethod("PUT");
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("hue-application-key", config.getUsername());
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write("{\"action\":\"start\"}".getBytes(StandardCharsets.UTF_8));
         }
-        System.out.println("Hue streaming enabled on group " + config.getEntertainmentGroupId());
+        int status = conn.getResponseCode();
+        if (status != 200) {
+            try (InputStream es = conn.getErrorStream()) {
+                String body = es != null ? new String(es.readAllBytes(), StandardCharsets.UTF_8) : "";
+                throw new IOException("Failed to enable Hue streaming: HTTP " + status + " — " + body);
+            }
+        }
+        System.out.println("Hue streaming enabled on entertainment configuration " + config.getEntertainmentGroupId());
     }
 
     /** Establishes the DTLS/PSK connection to the bridge on port 2100. */
@@ -97,23 +132,22 @@ public class HueEntertainmentClient implements AutoCloseable {
     public void sendLightData(DDPPacket ddp, List<HueConfig.ChannelMapping> mappings) throws IOException {
         if (dtlsTransport == null) throw new IllegalStateException("Not connected");
 
-        byte[] ddpData    = ddp.getData();
-        long   ddpOffset  = ddp.getOffset(); // byte offset of first byte in ddpData within the full pixel buffer
+        byte[] ddpData   = ddp.getData();
+        long   ddpOffset = ddp.getOffset();
 
-        int packetLen = BASE_HEADER_LEN + mappings.size() * BYTES_PER_CHANNEL;
-        byte[] packet = new byte[packetLen];
+        int packetLen  = BASE_HEADER_LEN + mappings.size() * BYTES_PER_CHANNEL;
+        byte[] packet  = new byte[packetLen];
 
-        // Header
         System.arraycopy(STREAM_HEADER, 0, packet, 0, STREAM_HEADER.length);
-        packet[9]  = 0x01; // version major
-        packet[10] = 0x00; // version minor
+        packet[9]  = 0x02;
+        packet[10] = 0x00;
         packet[11] = sequenceNumber++;
-        packet[12] = 0x00; // reserved
-        packet[13] = 0x00; // reserved
+        packet[12] = 0x00;
+        packet[13] = 0x00;
         packet[14] = 0x00; // color space: RGB
-        packet[15] = 0x00; // reserved
+        packet[15] = 0x00;
+        System.arraycopy(configUuidBytes, 0, packet, FIXED_HEADER_LEN, CONFIG_UUID_LEN);
 
-        // Per-channel light data
         int pos = BASE_HEADER_LEN;
         for (HueConfig.ChannelMapping mapping : mappings) {
             int byteIndex = mapping.ddpPixelIndex() * 3 - (int) ddpOffset;
@@ -154,17 +188,28 @@ public class HueEntertainmentClient implements AutoCloseable {
 
     private void disableStreaming() throws Exception {
         String url = "https://" + config.getBridgeIp()
-                + "/api/" + config.getUsername()
-                + "/groups/" + config.getEntertainmentGroupId();
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString("{\"stream\":{\"active\":false}}"))
-                .build();
-        httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+                + "/clip/v2/resource/entertainment_configuration/"
+                + config.getEntertainmentGroupId();
+        HttpsURLConnection conn = openHttps(url);
+        conn.setRequestMethod("PUT");
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("hue-application-key", config.getUsername());
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write("{\"action\":\"stop\"}".getBytes(StandardCharsets.UTF_8));
+        }
+        conn.getResponseCode(); // consume response
     }
 
-    // Bouncy Castle DTLS client using PSK cipher suite
+    private static HttpsURLConnection openHttps(String url) throws Exception {
+        HttpsURLConnection conn = (HttpsURLConnection) new URL(url).openConnection();
+        conn.setSSLSocketFactory(TRUST_ALL_FACTORY);
+        conn.setHostnameVerifier(TRUST_ALL_VERIFIER);
+        return conn;
+    }
+
+    // --- Bouncy Castle DTLS/PSK inner classes ---
+
     private static class HueDTLSClient extends PSKTlsClient {
 
         HueDTLSClient(TlsPSKIdentity pskIdentity) {
@@ -182,7 +227,7 @@ public class HueEntertainmentClient implements AutoCloseable {
                 @Override
                 public TlsCredentials getClientCredentials(CertificateRequest req) { return null; }
                 @Override
-                public void notifyServerCertificate(TlsServerCertificate cert) {}
+                public void notifyServerCertificate(TlsServerCertificate cert)     {}
             };
         }
 
@@ -192,7 +237,6 @@ public class HueEntertainmentClient implements AutoCloseable {
         }
     }
 
-    // Simple PSK identity container
     private static class BasicTlsPSKIdentity implements TlsPSKIdentity {
         private final byte[] identity;
         private final byte[] psk;
@@ -202,24 +246,9 @@ public class HueEntertainmentClient implements AutoCloseable {
             this.psk      = psk;
         }
 
-        @Override public void skipIdentityHint()        {}
-        @Override public byte[] getPSKIdentity()      { return identity; }
-        @Override public void notifyIdentityHint(byte[] hint) {}
-        @Override public byte[] getPSK()              { return psk; }
-    }
-
-    // The Hue bridge uses a self-signed cert; trust it unconditionally on the LAN.
-    @SuppressWarnings("java:S4830")
-    private static SSLContext trustAllSslContext() throws Exception {
-        TrustManager[] trustAll = new TrustManager[]{
-            new X509TrustManager() {
-                public X509Certificate[] getAcceptedIssuers()                            { return new X509Certificate[0]; }
-                public void checkClientTrusted(X509Certificate[] c, String a)            {}
-                public void checkServerTrusted(X509Certificate[] c, String a)            {}
-            }
-        };
-        SSLContext sc = SSLContext.getInstance("TLS");
-        sc.init(null, trustAll, new SecureRandom());
-        return sc;
+        @Override public void skipIdentityHint()               {}
+        @Override public byte[] getPSKIdentity()               { return identity; }
+        @Override public void notifyIdentityHint(byte[] hint)  {}
+        @Override public byte[] getPSK()                       { return psk; }
     }
 }

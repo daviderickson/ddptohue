@@ -2,6 +2,7 @@
 
 Bridges [DDP (Distributed Display Protocol)](http://www.3waylabs.com/ddp/) UDP packets to the [Philips Hue Entertainment API](https://developers.meethue.com/develop/hue-entertainment/), letting any DDP-capable software such as Falcon Player, EZ Player, or Xlights drive Hue lights in real time with sub-20 ms latency.
 
+If you are new to xLights, a good video that describes how to model an individual light like a Hue floodlight can be watched [here](https://youtu.be/878M6nNOhAs).
 ## How it works
 
 ddptohue listens on UDP (default port 4048, all interfaces) for DDP packets and forwards the RGB pixel data to your Hue bridge over a DTLS/PSK connection (port 2100) using the Hue Entertainment streaming protocol. It connects automatically when the first DDP packet arrives and disconnects after 10 seconds of inactivity, so your lights return to normal Hue control when the source goes quiet.

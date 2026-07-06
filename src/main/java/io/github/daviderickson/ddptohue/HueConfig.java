@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 
 /**
  * Configuration loaded from a .properties file.
@@ -17,6 +19,8 @@ import java.util.Properties;
  *
  * Optional keys:
  *   dtls.implementation — "java" (default) or "bouncycastle"
+ *   ddp.ip   — local IP address to listen on (default: 0.0.0.0, all interfaces)
+ *   ddp.port — UDP port to listen on (default: 4048)
  *
  * Channel mapping (at least one required):
  *   channel.<N>=<ddpPixelIndex>
@@ -29,22 +33,29 @@ public class HueConfig {
 
     public record ChannelMapping(int hueChannel, int ddpPixelIndex) {}
 
+    private static final int DEFAULT_DDP_PORT = 4048;
+    private static final String DEFAULT_DDP_IP = "0.0.0.0";
+
     private final String bridgeIp;
     private final String username;
     private final byte[] clientKey;
     private final String entertainmentGroupId;
     private final List<ChannelMapping> channelMappings;
     private final DtlsImplementation dtlsImplementation;
+    private final InetAddress ddpAddress;
+    private final int ddpPort;
 
     private HueConfig(String bridgeIp, String username, byte[] clientKey,
                       String entertainmentGroupId, List<ChannelMapping> channelMappings,
-                      DtlsImplementation dtlsImplementation) {
+                      DtlsImplementation dtlsImplementation, InetAddress ddpAddress, int ddpPort) {
         this.bridgeIp             = bridgeIp;
         this.username             = username;
         this.clientKey            = clientKey;
         this.entertainmentGroupId = entertainmentGroupId;
         this.channelMappings      = channelMappings;
         this.dtlsImplementation   = dtlsImplementation;
+        this.ddpAddress           = ddpAddress;
+        this.ddpPort              = ddpPort;
     }
 
     public static HueConfig load(String path) throws IOException {
@@ -68,6 +79,27 @@ public class HueConfig {
                     "Unknown dtls.implementation value: '" + dtlsImpl + "' (expected 'scandium' or 'bouncycastle')");
         };
 
+        String ddpIpStr = p.getProperty("ddp.ip", DEFAULT_DDP_IP).trim();
+        InetAddress ddpAddress;
+        try {
+            ddpAddress = InetAddress.getByName(ddpIpStr);
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("Invalid ddp.ip address: '" + ddpIpStr + "'");
+        }
+
+        int ddpPort = DEFAULT_DDP_PORT;
+        String ddpPortStr = p.getProperty("ddp.port");
+        if (ddpPortStr != null && !ddpPortStr.isBlank()) {
+            try {
+                ddpPort = Integer.parseInt(ddpPortStr.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Invalid ddp.port value: '" + ddpPortStr.trim() + "'");
+            }
+            if (ddpPort < 1 || ddpPort > 65535) {
+                throw new IllegalArgumentException("ddp.port must be between 1 and 65535");
+            }
+        }
+
         List<ChannelMapping> mappings = new ArrayList<>();
         for (String key : p.stringPropertyNames()) {
             if (key.startsWith("channel.")) {
@@ -80,7 +112,7 @@ public class HueConfig {
             throw new IllegalArgumentException("No channel mappings defined in config (channel.<N>=<ddpPixelIndex>)");
         }
 
-        return new HueConfig(bridgeIp, username, clientKey, groupId, mappings, dtlsImplementation);
+        return new HueConfig(bridgeIp, username, clientKey, groupId, mappings, dtlsImplementation, ddpAddress, ddpPort);
     }
 
     private static String require(Properties p, String key) {
@@ -105,4 +137,6 @@ public class HueConfig {
     public String getEntertainmentGroupId() { return entertainmentGroupId; }
     public List<ChannelMapping> getChannelMappings() { return channelMappings; }
     public DtlsImplementation getDtlsImplementation() { return dtlsImplementation; }
+    public InetAddress getDdpAddress()      { return ddpAddress; }
+    public int getDdpPort()                 { return ddpPort; }
 }

@@ -1,3 +1,9 @@
+# DDP listener — address and port to receive DDP packets on
+# ddp.ip defaults to 0.0.0.0 (all interfaces); set to a specific IP to restrict
+# ddp.port defaults to 4048 (the standard DDP port)
+#ddp.ip=0.0.0.0
+#ddp.port=4048
+
 # DTLS implementation: "scandium" (default, Eclipse Californium + optional Conscrypt JCA)
 #                   or "bouncycastle" (BC DTLSClientProtocol)
 dtls.implementation=scandium

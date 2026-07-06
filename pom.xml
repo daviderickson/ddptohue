@@ -6,7 +6,33 @@
 
     <groupId>io.github.daviderickson.ddptohue</groupId>
     <artifactId>ddptohue</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
+
+    <name>ddptohue</name>
+    <description>Bridges DDP (Distributed Display Protocol) UDP packets to the Philips Hue Entertainment API</description>
+    <url>https://github.com/daviderickson/ddptohue</url>
+
+    <licenses>
+        <license>
+            <name>BSD 3-Clause License</name>
+            <url>https://opensource.org/licenses/BSD-3-Clause</url>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <id>daviderickson</id>
+            <name>David Erickson</name>
+            <email>david@erickson.org</email>
+            <url>https://github.com/daviderickson</url>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/daviderickson/ddptohue.git</connection>
+        <developerConnection>scm:git:git@github.com:daviderickson/ddptohue.git</developerConnection>
+        <url>https://github.com/daviderickson/ddptohue</url>
+    </scm>
 
     <properties>
         <maven.compiler.source>21</maven.compiler.source>

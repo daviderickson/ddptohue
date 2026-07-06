@@ -1,0 +1,23 @@
+# DTLS implementation: "scandium" (default, Eclipse Californium + optional Conscrypt JCA)
+#                   or "bouncycastle" (BC DTLSClientProtocol)
+dtls.implementation=scandium
+#dtls.implementation=bouncycastle
+
+# Hue bridge connection — run "init" mode to generate these values
+bridge.ip=192.168.1.100
+bridge.username=YOUR_HUE_APPLICATION_KEY
+bridge.clientkey=YOUR_HUE_CLIENT_KEY_HEX
+
+# UUID of the Entertainment Configuration to stream to
+# Run "init" mode to list all available configurations and their IDs
+entertainment.group.id=00000000-0000-0000-0000-000000000000
+
+# Channel mappings: channel.<hue-channel-id>=<ddp-pixel-index>
+# DDP pixel 0 = bytes 0-2 (R,G,B), pixel 1 = bytes 3-5, etc.
+# Run "init" mode to see your bridge's channel layout.
+channel.0=0
+channel.1=1
+channel.2=2
+channel.3=3
+channel.4=4
+channel.5=5

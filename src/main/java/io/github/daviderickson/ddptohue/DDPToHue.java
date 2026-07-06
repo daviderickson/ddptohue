@@ -1,5 +1,7 @@
 package io.github.daviderickson.ddptohue;
 
+import io.github.kusoroadeolu.clique.Clique;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.bridge.SLF4JBridgeHandler;
@@ -8,6 +10,11 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * DDPToHue — bridges DDP (Distributed Display Protocol) UDP packets to the
@@ -66,6 +73,24 @@ public class DDPToHue {
 
         HueEntertainmentClient hue = new HueEntertainmentClient(config);
 
+        AtomicLong packetCount = new AtomicLong();
+        AtomicBoolean statsLineActive = new AtomicBoolean(false);
+        var parser = Clique.parser();
+        ScheduledExecutorService statsScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "stats");
+            t.setDaemon(true);
+            return t;
+        });
+        statsScheduler.scheduleAtFixedRate(() -> {
+            if (hue.isConnected()) {
+                long count = packetCount.getAndSet(0);
+                System.out.print("\r" + parser.parse("[green]DDP: " + count + " pkts/sec[/]") + "   ");
+                statsLineActive.set(true);
+            } else if (statsLineActive.getAndSet(false)) {
+                System.out.print("\r\033[K");
+            }
+        }, 1, 1, TimeUnit.SECONDS);
+
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutting down...");
             hue.close();
@@ -93,6 +118,7 @@ public class DDPToHue {
 
                 DDPPacket ddp = DDPPacket.parse(udpPacket.getData(), udpPacket.getLength());
                 if (ddp == null) continue;
+                packetCount.incrementAndGet();
 
                 if (!hue.isConnected()) {
                     log.info("DDP sender: {}:{}", udpPacket.getAddress().getHostAddress(), udpPacket.getPort());

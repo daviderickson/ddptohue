@@ -1,6 +1,6 @@
 name: ddptohue
 description: Bridges DDP (Distributed Display Protocol) packets to the Philips Hue Entertainment API
-version: "1.0.0"
+version: "1.0.1"
 slug: ddptohue
 init: false
 arch:

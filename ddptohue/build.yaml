@@ -4,4 +4,4 @@ build_from:
   armhf: ghcr.io/home-assistant/armhf-base:3.20
   armv7: ghcr.io/home-assistant/armv7-base:3.20
 args:
-  DDPTOHUE_VERSION: "1.0.0"
+  DDPTOHUE_VERSION: "1.0.1"

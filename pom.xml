@@ -6,7 +6,7 @@
 
     <groupId>io.github.daviderickson.ddptohue</groupId>
     <artifactId>ddptohue</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.1</version>
 
     <name>ddptohue</name>
     <description>Bridges DDP (Distributed Display Protocol) UDP packets to the Philips Hue Entertainment API</description>

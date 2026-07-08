@@ -11,6 +11,8 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -74,6 +76,9 @@ public class DDPToHue {
 
         HueEntertainmentClient hue = new HueEntertainmentClient(config);
 
+        boolean inHassio = System.getenv("SUPERVISOR_TOKEN") != null;
+        Path statsFile = Path.of("/tmp/ddptohue-stats");
+
         AtomicLong packetCount = new AtomicLong();
         AtomicBoolean statsLineActive = new AtomicBoolean(false);
         var parser = Clique.parser();
@@ -83,12 +88,17 @@ public class DDPToHue {
             return t;
         });
         statsScheduler.scheduleAtFixedRate(() -> {
-            if (hue.isConnected()) {
-                long count = packetCount.getAndSet(0);
-                System.out.print("\r" + parser.parse("[green]DDP: " + count + " pkts/sec[/]") + "   ");
-                statsLineActive.set(true);
-            } else if (statsLineActive.getAndSet(false)) {
-                System.out.print("\r\033[K");
+            long count = packetCount.getAndSet(0);
+            if (inHassio) {
+                try { Files.writeString(statsFile, hue.isConnected() ? String.valueOf(count) : "--"); }
+                catch (IOException ignored) {}
+            } else {
+                if (hue.isConnected()) {
+                    System.out.print("\r" + parser.parse("[green]DDP: " + count + " pkts/sec[/]") + "   ");
+                    statsLineActive.set(true);
+                } else if (statsLineActive.getAndSet(false)) {
+                    System.out.print("\r\033[K");
+                }
             }
         }, 1, 1, TimeUnit.SECONDS);
 
